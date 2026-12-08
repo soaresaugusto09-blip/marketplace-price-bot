@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.bling_token*.json
+*credenciais*.json
+*service-account*.json
+*.xlsx
+dados_locais/
+saida/
+.env

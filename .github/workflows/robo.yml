@@ -1,0 +1,82 @@
+# Robô de preço multiloja — F2 (leitura) e F3 (envio dos itens aprovados, só pelo botão, opção "enviar").
+# Q18 (revista em 02/12/2026): 1 vez por dia, entre 7h e 8h de Brasília, mais o botão "Run workflow".
+# Quem dispara a rodada diária é o gatilho do Apps Script da planilha (apps_script/gatilho_diario.gs),
+# que aperta o "Run workflow" pela API. O agendamento do próprio GitHub (schedule/cron) foi tirado
+# porque não disparou em nenhum teste (falha do GitHub em repositórios privados novos, fim de 2026).
+name: Robô de preço
+
+on:
+  workflow_dispatch:
+    inputs:
+      forcar_renovacao:
+        description: "Renovar o acesso ao Bling no início (teste)"
+        type: boolean
+        default: false
+      acao:
+        # A rodada das 7h (Apps Script) não manda inputs, então é sempre "ler": nunca grava.
+        description: "ler = só atualiza a Simulação; previa = confere os aprovados sem gravar; enviar = grava no Bling os aprovados; voltar = volta o último envio do vínculo abaixo"
+        type: choice
+        options: [ler, previa, enviar, voltar]
+        default: ler
+      limite:
+        description: "No máximo quantos itens gravar nesta rodada (0 = sem limite)"
+        type: string
+        default: "1"
+      id_vinculo:
+        description: "Só para voltar: o ID do vínculo (coluna 'ID do vínculo' do Histórico de envios)"
+        type: string
+        default: ""
+
+concurrency:
+  group: robo-preco          # nunca duas execuções ao mesmo tempo (o token é um só)
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rodar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Testes
+        run: python -m unittest discover -s tests -t .
+      - name: Rodar o robô (ler, prévia, enviar ou voltar)
+        env:
+          PLANILHA_ID: ${{ secrets.PLANILHA_ID }}
+          GOOGLE_CREDENCIAIS: ${{ secrets.GOOGLE_CREDENCIAIS }}
+          BLING_CLIENT_ID: ${{ secrets.BLING_CLIENT_ID }}
+          BLING_CLIENT_SECRET: ${{ secrets.BLING_CLIENT_SECRET }}
+          BLING_TOKEN_CHAVE: ${{ secrets.BLING_TOKEN_CHAVE }}
+          # 3.1b: vazios até o app do ML existir; sem eles o robô não lê o ML (segue como antes)
+          ML_CLIENT_ID: ${{ secrets.ML_CLIENT_ID }}
+          ML_CLIENT_SECRET: ${{ secrets.ML_CLIENT_SECRET }}
+          FORCAR_RENOVACAO: ${{ inputs.forcar_renovacao }}
+          ACAO: ${{ inputs.acao || 'ler' }}
+          LIMITE: ${{ inputs.limite || '1' }}
+          ID_VINCULO: ${{ inputs.id_vinculo }}
+        run: |
+          set +e
+          case "$LIMITE" in ''|*[!0-9]*) LIMITE=1 ;; esac
+          case "$ACAO" in
+            enviar) extra="--enviar --limite $LIMITE" ;;
+            previa) extra="--previa --limite $LIMITE" ;;
+            voltar)
+              case "$ID_VINCULO" in ''|*[!0-9]*) echo "Informe o ID do vínculo (só números)."; exit 1 ;; esac
+              extra="--voltar $ID_VINCULO" ;;
+            *)      extra="" ;;
+          esac
+          python -m pricebot --google $extra > resumo.json
+          codigo=$?
+          cat resumo.json
+          if [ $codigo -eq 2 ]; then
+            echo "### ⚠ O acesso ao Bling venceu. Autorize o app de novo (veja o manual)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Falha = o GitHub manda e-mail ao dono do repositório (Q19).
+          exit $codigo
